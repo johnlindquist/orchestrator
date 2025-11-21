@@ -69,6 +69,32 @@ Different layout:
 ./tmux-ai.ts -l main-vertical -t claude -t gemini -t copilot
 ```
 
+## Per-tool git worktrees (comparison mode)
+
+You can give each AI CLI its own git worktree of the current project and seed them with the same task to compare outputs side by side:
+
+```bash
+./tmux-ai.ts --worktrees \
+  -t claude \
+  -t gemini \
+  -t "copilot --model gpt-5" \
+  -p "Add a /users REST API with basic CRUD and tests"
+```
+
+When `--worktrees` (or `-T`) is set:
+
+- `tmux-ai` must be run inside a git repository.
+- It finds the repo root with `git rev-parse --show-toplevel`.
+- It creates `<repo>/.worktrees/` (if missing) and ensures `.worktrees/` is in `.gitignore`.
+- For each tool, it runs `git worktree add --detach .worktrees/<tool>-N` to create a detached worktree at the current commit.
+- Each tmux pane runs its tool from its own worktree directory: `cd <repo>/.worktrees/claude-1 && claude "<prompt>"`.
+
+Tips:
+
+- Use `-p/--prompt` to give the same task to every CLI.
+- If you like one agent's changes, you can `git diff` in that worktree and copy patches back, or branch there and merge.
+- Clean up with `git worktree list` and `git worktree remove <path>` when you’re done.
+
 Suggested alias to mirror your original `muxai` function:
 
 ```bash

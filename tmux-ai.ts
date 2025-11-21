@@ -2,6 +2,14 @@
 // Or: #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
 
 interface Options {
   session: string;
@@ -11,12 +19,14 @@ interface Options {
   debug: boolean;
   globalPrompt?: string;
   rawTools: string[];
+  worktrees: boolean;
 }
 
 interface ToolSpec {
   command: string;
   prompt?: string;
   title: string;
+  worktreePath?: string;
 }
 
 function shellQuote(str: string): string {
@@ -76,6 +86,8 @@ Options:
   -l, --layout <layout>        tmux layout (default: "tiled")
                                Common values: tiled, even-horizontal, even-vertical,
                                main-horizontal, main-vertical
+  -T, --worktrees              create a git worktree per tool under .worktrees/
+                               and run each tool from its own checkout
       --no-attach              do NOT attach to the session if started outside tmux
       --attach                 force attach when outside tmux (default behavior)
       --debug                  print tmux commands as they are executed
@@ -90,6 +102,10 @@ Behavior:
   - If no --tool flags are given:
       • Uses this default set:
           claude, gemini, ca, copilot, codex, droid
+  - If --worktrees is set:
+      • Requires running inside a git repository.
+      • Creates .worktrees/ in the repo root (and ensures it is ignored in .gitignore).
+      • Creates a detached git worktree per tool and runs each tool in its own checkout.
 
 Examples:
   # Default tools in a new / existing session "ai", window "bots"
@@ -118,19 +134,22 @@ function parseArgs(argv: string[]): Options {
     debug: false,
     globalPrompt: undefined,
     rawTools: [],
+    worktrees: false,
   };
 
   const args = argv.slice(2);
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
+    if (arg === undefined) continue;
 
-    const next = () => {
+    const next = (): string => {
       i++;
-      if (i >= args.length) {
+      const value = args[i];
+      if (value === undefined) {
         console.error(`Missing value for ${arg}`);
         process.exit(1);
       }
-      return args[i];
+      return value;
     };
 
     // Handle --flag=value form
@@ -144,20 +163,33 @@ function parseArgs(argv: string[]): Options {
       }
 
       switch (flag) {
-        case "--session":
-          opts.session = value ?? next();
+        case "--session": {
+          const sessionVal = value ?? next();
+          opts.session = sessionVal;
           break;
-        case "--window":
-          opts.window = value ?? next();
+        }
+        case "--window": {
+          const windowVal = value ?? next();
+          opts.window = windowVal;
           break;
-        case "--tool":
-          opts.rawTools.push(value ?? next());
+        }
+        case "--tool": {
+          const toolVal = value ?? next();
+          opts.rawTools.push(toolVal);
           break;
-        case "--prompt":
-          opts.globalPrompt = value ?? next();
+        }
+        case "--prompt": {
+          const promptVal = value ?? next();
+          opts.globalPrompt = promptVal;
           break;
-        case "--layout":
-          opts.layout = value ?? next();
+        }
+        case "--layout": {
+          const layoutVal = value ?? next();
+          opts.layout = layoutVal;
+          break;
+        }
+        case "--worktrees":
+          opts.worktrees = true;
           break;
         case "--no-attach":
           opts.attach = false;
@@ -185,20 +217,33 @@ function parseArgs(argv: string[]): Options {
     // Short flags
     if (arg.startsWith("-") && arg.length > 1) {
       switch (arg) {
-        case "-s":
-          opts.session = next();
+        case "-s": {
+          const sessionVal = next();
+          opts.session = sessionVal;
           break;
-        case "-w":
-          opts.window = next();
+        }
+        case "-w": {
+          const windowVal = next();
+          opts.window = windowVal;
           break;
-        case "-t":
-          opts.rawTools.push(next());
+        }
+        case "-t": {
+          const toolVal = next();
+          opts.rawTools.push(toolVal);
           break;
-        case "-p":
-          opts.globalPrompt = next();
+        }
+        case "-p": {
+          const promptVal = next();
+          opts.globalPrompt = promptVal;
           break;
-        case "-l":
-          opts.layout = next();
+        }
+        case "-l": {
+          const layoutVal = next();
+          opts.layout = layoutVal;
+          break;
+        }
+        case "-T":
+          opts.worktrees = true;
           break;
         case "-h":
           printHelp();
@@ -268,6 +313,53 @@ function runTmux(
   return (result.stdout || "").toString().trim();
 }
 
+function runGit(
+  args: string[],
+  opts?: { captureStdout?: boolean; ignoreError?: boolean; debug?: boolean; cwd?: string }
+): string {
+  const { captureStdout = true, ignoreError = false, debug = false, cwd } = opts ?? {};
+  const stdio: ("inherit" | "pipe")[] = [
+    "inherit",
+    captureStdout ? "pipe" : "inherit",
+    captureStdout ? "pipe" : "inherit",
+  ];
+
+  if (debug) {
+    console.error("$ git " + args.join(" "));
+  }
+
+  const result = spawnSync("git", args, {
+    encoding: "utf8",
+    env: process.env,
+    cwd,
+    stdio,
+  });
+
+  if (result.error) {
+    if ((result.error as any).code === "ENOENT") {
+      console.error("git not found in PATH. Install git and try again.");
+      process.exit(1);
+    }
+    if (!ignoreError) {
+      console.error("Error running git:", result.error.message);
+      process.exit(1);
+    }
+  }
+
+  if (result.status !== 0 && !ignoreError) {
+    const stderr = (result.stderr || "").toString().trim();
+    const stdout = (result.stdout || "").toString().trim();
+    const msg = stderr || stdout || `git exited with status ${result.status}`;
+    console.error(msg);
+    process.exit(result.status ?? 1);
+  }
+
+  if (!captureStdout) {
+    return "";
+  }
+  return (result.stdout || "").toString().trim();
+}
+
 function ensureTmuxAvailable(debug: boolean) {
   const res = spawnSync("tmux", ["-V"], {
     encoding: "utf8",
@@ -296,31 +388,38 @@ function buildToolSpecs(opts: Options): ToolSpec[] {
 
   const raw = opts.rawTools.length > 0 ? opts.rawTools : DEFAULT_TOOLS;
 
-  const tools: ToolSpec[] = raw
-    .map((spec) => {
-      const eqIndex = spec.indexOf("=");
-      let command = spec;
-      let prompt: string | undefined;
+  const tools: ToolSpec[] = [];
 
-      if (eqIndex !== -1) {
-        const left = spec.slice(0, eqIndex);
-        const right = spec.slice(eqIndex + 1);
-        command = left;
-        if (right.trim().length > 0) {
-          prompt = right;
-        }
+  for (const spec of raw) {
+    const eqIndex = spec.indexOf("=");
+    let command = spec;
+    let prompt: string | undefined;
+
+    if (eqIndex !== -1) {
+      const left = spec.slice(0, eqIndex);
+      const right = spec.slice(eqIndex + 1);
+      command = left;
+      if (right.trim().length > 0) {
+        prompt = right;
       }
+    }
 
-      command = command.trim();
-      if (!command) {
-        return undefined;
-      }
+    command = command.trim();
+    if (!command) {
+      continue;
+    }
 
-      const title = command.split(/\s+/)[0];
+    const title = command
+      .split(/\s+/)
+      .map((part) => part.trim())
+      .filter(Boolean)[0];
 
-      return { command, prompt, title };
-    })
-    .filter((t): t is ToolSpec => !!t);
+    if (!title) {
+      continue;
+    }
+
+    tools.push({ command, prompt, title });
+  }
 
   // Apply global prompt where tool-specific prompt is not set
   if (opts.globalPrompt) {
@@ -337,6 +436,124 @@ function buildToolSpecs(opts: Options): ToolSpec[] {
   }
 
   return tools;
+}
+
+function slugify(value: string): string {
+  return (
+    value
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "tool"
+  );
+}
+
+function findAvailableWorktreePath(root: string, baseName: string): string {
+  const safeBase = baseName || "worktree";
+  let candidateName = safeBase;
+  let candidatePath = join(root, candidateName);
+  let counter = 1;
+
+  while (existsSync(candidatePath)) {
+    candidateName = `${safeBase}-${counter}`;
+    candidatePath = join(root, candidateName);
+    counter++;
+  }
+
+  return candidatePath;
+}
+
+function ensureWorktreesGitignore(repoRoot: string, debug: boolean): void {
+  const gitignorePath = join(repoRoot, ".gitignore");
+  const entryVariants = new Set([".worktrees", ".worktrees/", ".worktrees/*"]);
+
+  try {
+    if (!existsSync(gitignorePath)) {
+      writeFileSync(gitignorePath, ".worktrees/\n", "utf8");
+      if (debug) {
+        console.error("[tmux-ai] Created .gitignore and added .worktrees/ entry");
+      }
+      return;
+    }
+
+    const contents = readFileSync(gitignorePath, "utf8");
+    const hasEntry = contents
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .some((line) => entryVariants.has(line));
+
+    if (!hasEntry) {
+      const needsNewline = contents.length > 0 && !contents.endsWith("\n");
+      const toAppend = `${needsNewline ? "\n" : ""}.worktrees/\n`;
+      appendFileSync(gitignorePath, toAppend, "utf8");
+      if (debug) {
+        console.error("[tmux-ai] Added .worktrees/ to .gitignore");
+      }
+    }
+  } catch (err) {
+    console.error(
+      "Failed to ensure .worktrees is listed in .gitignore:",
+      err instanceof Error ? err.message : String(err)
+    );
+    process.exit(1);
+  }
+}
+
+function getGitTopLevel(debug: boolean): string {
+  const out = runGit(["rev-parse", "--show-toplevel"], {
+    captureStdout: true,
+    debug,
+  });
+
+  const trimmed = out.trim();
+  if (!trimmed) {
+    console.error(
+      "Failed to determine git repository root. Are you running tmux-ai inside a git repository?"
+    );
+    process.exit(1);
+  }
+
+  return trimmed;
+}
+
+function setupWorktreesForTools(tools: ToolSpec[], opts: Options): void {
+  if (tools.length === 0) return;
+
+  const repoRoot = getGitTopLevel(opts.debug);
+  const worktreesRoot = join(repoRoot, ".worktrees");
+
+  try {
+    mkdirSync(worktreesRoot, { recursive: true });
+  } catch (err) {
+    console.error(
+      "Failed to create .worktrees directory:",
+      err instanceof Error ? err.message : String(err)
+    );
+    process.exit(1);
+  }
+
+  ensureWorktreesGitignore(repoRoot, opts.debug);
+
+  tools.forEach((tool, index) => {
+    const baseName = `${slugify(tool.title)}-${index + 1}`;
+    const worktreePath = findAvailableWorktreePath(worktreesRoot, baseName);
+
+    // Detached HEAD at current commit - ideal for experiments/comparisons.
+    runGit(["worktree", "add", "--detach", worktreePath], {
+      captureStdout: true,
+      debug: opts.debug,
+      cwd: repoRoot,
+    });
+
+    tool.worktreePath = worktreePath;
+
+    if (opts.debug) {
+      console.error(`[tmux-ai] Created worktree for ${tool.title} at ${worktreePath}`);
+    }
+  });
+
+  if (opts.debug) {
+    console.error(`[tmux-ai] Worktrees root: ${worktreesRoot}`);
+  }
 }
 
 function createWindowAndSession(
@@ -358,8 +575,13 @@ function createWindowAndSession(
       console.error("Failed to parse tmux new-window output:", out);
       process.exit(1);
     }
-    winId = parts[0].trim();
-    firstPaneId = parts[1].trim();
+    const [winIdRaw, paneIdRaw] = parts;
+    if (!winIdRaw || !paneIdRaw) {
+      console.error("Tmux did not return window/pane ids:", out);
+      process.exit(1);
+    }
+    winId = winIdRaw.trim();
+    firstPaneId = paneIdRaw.trim();
 
     // Determine actual session name (for completeness)
     const sess = runTmux(["display-message", "-p", "#S"], {
@@ -393,8 +615,13 @@ function createWindowAndSession(
         console.error("Failed to parse tmux new-window output:", out);
         process.exit(1);
       }
-      winId = parts[0].trim();
-      firstPaneId = parts[1].trim();
+      const [winIdRaw, paneIdRaw] = parts;
+      if (!winIdRaw || !paneIdRaw) {
+        console.error("Tmux did not return window/pane ids:", out);
+        process.exit(1);
+      }
+      winId = winIdRaw.trim();
+      firstPaneId = paneIdRaw.trim();
     } else {
       // No session: create a new detached session and grab its first pane
       runTmux(
@@ -415,18 +642,31 @@ function createWindowAndSession(
         console.error("Failed to find initial pane in new tmux session/window.");
         process.exit(1);
       }
-      firstPaneId = paneLines[0];
+      const initialPane = paneLines[0];
+      if (!initialPane) {
+        console.error("Tmux reported an empty pane id for new session/window.");
+        process.exit(1);
+      }
+      firstPaneId = initialPane;
     }
   }
 
   return { winId, firstPaneId, sessionUsed };
 }
 
-function startToolInPane(paneId: string, tool: ToolSpec, debug: boolean) {
+function startToolInPane(
+  paneId: string,
+  tool: ToolSpec,
+  debug: boolean,
+  cwd?: string
+) {
   const cmdWithPrompt = buildCommandWithPrompt(tool);
+  const fullCommand = cwd
+    ? `cd ${shellQuote(cwd)} && ${cmdWithPrompt}`
+    : cmdWithPrompt;
 
-  // Send the command
-  runTmux(["send-keys", "-t", paneId, cmdWithPrompt, "C-m"], {
+  // Send the command (optionally prefixed with cd)
+  runTmux(["send-keys", "-t", paneId, fullCommand, "C-m"], {
     captureStdout: false,
     debug,
   });
@@ -458,7 +698,9 @@ function setupPanes(
   let currentPane = firstPaneId;
 
   // First tool in existing pane
-  startToolInPane(currentPane, tools[0], opts.debug);
+  const firstTool = tools[0];
+  if (!firstTool) return;
+  startToolInPane(currentPane, firstTool, opts.debug, firstTool.worktreePath);
 
   // Remaining tools in split panes
   for (let j = 1; j < tools.length; j++) {
@@ -475,7 +717,11 @@ function setupPanes(
       process.exit(1);
     }
 
-    startToolInPane(newPane, tools[j], opts.debug);
+    const tool = tools[j];
+    if (!tool) {
+      continue;
+    }
+    startToolInPane(newPane, tool, opts.debug, tool.worktreePath);
     currentPane = newPane;
   }
 
@@ -500,7 +746,16 @@ function main() {
   const opts = parseArgs(process.argv);
   ensureTmuxAvailable(opts.debug);
 
+  if (opts.worktrees && !opts.globalPrompt) {
+    console.error(
+      "[tmux-ai] Warning: --worktrees is enabled but no global prompt (-p/--prompt) was provided. Each tool will start without a shared initial task."
+    );
+  }
+
   const tools = buildToolSpecs(opts);
+  if (opts.worktrees) {
+    setupWorktreesForTools(tools, opts);
+  }
   const inTmux = !!process.env.TMUX;
 
   const { winId, firstPaneId, sessionUsed } = createWindowAndSession(
