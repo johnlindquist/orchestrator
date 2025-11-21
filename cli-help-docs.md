@@ -380,3 +380,32 @@ Examples:
   # Allow all but one specific tool from MCP server with name "MyMCP"
   $ copilot --deny-tool 'MyMCP(denied_tool)' --allow-tool 'MyMCP'
 
+## Cline
+
+Usage: cline [options] [prompt]
+
+Cline CLI - AI coding assistant in your terminal
+
+Arguments:
+  prompt                       Initial prompt for the agent
+
+Options:
+  -v, --version                Output the version number
+  -p, --print                  Print mode for non-interactive use
+  -y, --yes                    Auto-approve all actions
+  --model <model>              Model to use
+  --api-key <key>              API key for authentication
+  -h, --help                   Display help for command
+
+Examples:
+  # Start interactive mode
+  $ cline
+
+  # Start with a prompt
+  $ cline "Review the code in main.ts"
+
+  # Run in auto-approve mode
+  $ cline -y "Fix the bug in app.js"
+
+For more details, see: https://cline.bot/cline-cli
+

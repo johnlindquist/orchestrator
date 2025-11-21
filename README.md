@@ -38,7 +38,7 @@ Behavior:
 
 - Inside tmux: creates a new window in the current session and never attaches.
 - Outside tmux: reuses/creates the session, makes the window, and attaches unless `--no-attach`.
-- Default tools if none are provided: `claude`, `gemini`, `ca`, `copilot`, `codex`, `droid`.
+- Default tools if none are provided: `claude`, `gemini`, `ca`, `copilot`, `codex`, `droid`, `cline`.
 
 ## Examples
 

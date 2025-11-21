@@ -59,6 +59,9 @@ function buildCommandWithPrompt(tool: ToolSpec): string {
     case "droid":
       // droid [prompt...]
       return `${tool.command} ${quotedPrompt}`;
+    case "cline":
+      // cline [prompt]
+      return `${tool.command} ${quotedPrompt}`;
     default:
       // Fallback: append prompt as last arg
       return `${tool.command} ${quotedPrompt}`;
@@ -101,7 +104,7 @@ Behavior:
       • Uses/creates the given session, creates a window, and attaches by default.
   - If no --tool flags are given:
       • Uses this default set:
-          claude, gemini, ca, copilot, codex, droid
+          claude, gemini, ca, copilot, codex, droid, cline
   - If --worktrees is set:
       • Requires running inside a git repository.
       • Creates .worktrees/ in the repo root (and ensures it is ignored in .gitignore).
@@ -384,7 +387,7 @@ function ensureTmuxAvailable(debug: boolean) {
 }
 
 function buildToolSpecs(opts: Options): ToolSpec[] {
-  const DEFAULT_TOOLS = ["claude", "gemini", "ca", "copilot", "codex", "droid"];
+  const DEFAULT_TOOLS = ["claude", "gemini", "ca", "copilot", "codex", "droid", "cline"];
 
   const raw = opts.rawTools.length > 0 ? opts.rawTools : DEFAULT_TOOLS;
 
